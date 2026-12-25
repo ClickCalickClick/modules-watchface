@@ -3,9 +3,6 @@ var Clay = require('@rebble/clay');
 var clayConfig = require('./config');
 var clay = new Clay(clayConfig);
 
-var WEATHER_API_KEY = '680df99f9c264bde83a142148250811';
-var WEATHER_API_URL = 'http://api.weatherapi.com/v1/current.json';
-
 // Import message keys
 var MessageKeys = require('message_keys');
 console.log('MessageKeys loaded: ' + JSON.stringify(MessageKeys));
@@ -43,237 +40,340 @@ function hasSetting(settings, key) {
   return !!settings && settings[key] !== undefined && settings[key] !== null;
 }
 
-function getString(settings, key, defaultValue) {
-  var v = settings && settings[key];
-  if (v && typeof v === 'object' && v !== null && 'value' in v) {
-    v = v.value;
+// Messages to the watch go out one at a time: values that arrive while one is
+// on its way are merged into the next, and failed ones are retried.
+var MAX_SEND_RETRIES = 3;
+var pendingMessage = {};
+var sending = false;
+var sendRetries = 0;
+
+function sendToWatch(dictionary) {
+  for (var key in dictionary) {
+    pendingMessage[key] = dictionary[key];
   }
-  if (v === undefined || v === null) return defaultValue;
-  return String(v);
+  sendPending();
 }
 
-// Map WeatherAPI condition codes to watch icon IDs (0-7)
-function getWeatherIconFromCode(code, conditionText, isDay) {
-  // Sunny/Clear (icon 0)
-  if (code === 1000) {
-    // If it's night, return moon icon (8)
-    if (isDay === 0) return 8;
-    return 0;
-  }
+function sendPending() {
+  if (sending || Object.keys(pendingMessage).length === 0) return;
   
-  // Partly cloudy (icon 1)
-  if (code === 1003) {
-    if (isDay === 0) return 9;
-    return 1;
-  }
+  var message = pendingMessage;
+  pendingMessage = {};
+  sending = true;
+  console.log('Sending to watch: ' + JSON.stringify(message));
   
-  // Cloudy/Overcast (icon 2)
-  if (code === 1006 || code === 1009) {
-    if (isDay === 0) return 10;
-    return 2;
-  }
-  
-  // Light rain/drizzle (icon 3)
-  var lightRainCodes = [1063, 1150, 1153, 1168, 1171, 1180, 1183, 1186, 1189, 1240];
-  if (lightRainCodes.indexOf(code) !== -1) {
-    if (isDay === 0) return 11;
-    return 3;
-  }
-  
-  // Heavy rain (icon 4)
-  var heavyRainCodes = [1192, 1195, 1198, 1201, 1243, 1246, 1273, 1276];
-  if (heavyRainCodes.indexOf(code) !== -1) {
-    if (isDay === 0) return 12;
-    return 4;
-  }
-  
-  // Light snow (icon 5)
-  var lightSnowCodes = [1066, 1210, 1213, 1216, 1255, 1261, 1279];
-  if (lightSnowCodes.indexOf(code) !== -1) {
-    if (isDay === 0) return 13;
-    return 5;
-  }
-  
-  // Heavy snow/blizzard (icon 6)
-  var heavySnowCodes = [1114, 1117, 1219, 1222, 1225, 1258, 1282];
-  if (heavySnowCodes.indexOf(code) !== -1) {
-    if (isDay === 0) return 14;
-    return 6;
-  }
-  
-  // Mixed rain and snow (icon 7)
-  var mixedCodes = [1069, 1072, 1204, 1207, 1237, 1249, 1252, 1264];
-  if (mixedCodes.indexOf(code) !== -1) {
-    if (isDay === 0) return 15;
-    return 7;
-  }
-  
-  // Mist/fog - map to cloudy
-  if (code === 1030 || code === 1135 || code === 1147) {
-    if (isDay === 0) return 10;
-    return 2;
-  }
-  
-  // Fallback: try text-based matching if code is unknown
-  if (conditionText) {
-    var lower = conditionText.toLowerCase();
-    if (lower.indexOf('snow') !== -1 || lower.indexOf('blizzard') !== -1) return 6;
-    if (lower.indexOf('sleet') !== -1 || lower.indexOf('ice') !== -1) return 7;
-    if (lower.indexOf('rain') !== -1 || lower.indexOf('drizzle') !== -1 || lower.indexOf('shower') !== -1) return 4;
-    if (lower.indexOf('partly') !== -1) return 1;
-    if (lower.indexOf('cloud') !== -1 || lower.indexOf('overcast') !== -1) return 2;
-    if (lower.indexOf('clear') !== -1 || lower.indexOf('sun') !== -1) return 0;
-  }
-  
-  // Default to generic/cloudy
-  return 2;
-}
-
-function fetchWeather(location) {
-  // Read current settings from localStorage to ensure we have latest values
-  var stored = localStorage.getItem("clay-settings");
-  var currentSettings = stored ? JSON.parse(stored) : {};
-  var useCelsius = getBool(currentSettings, "TemperatureUnit", false);
-  console.log('Fetching weather for: ' + location + ', useCelsius: ' + useCelsius);
-  
-  var url = WEATHER_API_URL + '?key=' + WEATHER_API_KEY + '&q=' + encodeURIComponent(location);
-  
-  var xhr = new XMLHttpRequest();
-  xhr.open('GET', url, true);
-  
-  xhr.onload = function() {
-    if (xhr.readyState === 4 && xhr.status === 200) {
-      try {
-        var response = JSON.parse(xhr.responseText);
-        console.log('Weather response: ' + JSON.stringify(response));
-        
-        var temperature = useCelsius ? response.current.temp_c : response.current.temp_f;
-        var condition = response.current.condition.text;
-        var conditionCode = response.current.condition.code;
-        var isDay = response.current.is_day;
-        var iconCode = getWeatherIconFromCode(conditionCode, condition, isDay);
-        
-        // Always send raw Fahrenheit - let the watch convert based on its setting
-        var tempFahrenheit = response.current.temp_f;
-        var tempCelsius = response.current.temp_c;
-        
-        console.log('Temperature data - F: ' + tempFahrenheit + ', C: ' + tempCelsius);
-        console.log('Sending weather: F=' + tempFahrenheit + '°F, C=' + tempCelsius + '°C, ' + condition + ' (code: ' + conditionCode + '), icon: ' + iconCode);
-        
-        // Send weather data to watch
-        var dictionary = {};
-        dictionary[MessageKeys.Temperature] = Math.round(tempFahrenheit);
-        dictionary[MessageKeys.Condition] = condition;
-        dictionary[MessageKeys.WeatherIcon] = iconCode;
-        // Also send the temperature unit setting (if the user has saved one)
-        // so watch can convert properly
-        if (hasSetting(currentSettings, 'TemperatureUnit')) {
-          dictionary[MessageKeys.TemperatureUnit] = getBool(currentSettings, 'TemperatureUnit', false) ? 1 : 0;
-        }
-        
-        console.log('Dictionary keys: ' + Object.keys(dictionary).join(', '));
-        console.log('Dictionary values: ' + JSON.stringify(dictionary));
-        
-        Pebble.sendAppMessage(dictionary,
-          function() {
-            console.log('Weather data sent successfully');
-          },
-          function(e) {
-            console.log('Failed to send weather data: ' + JSON.stringify(e));
-          }
-        );
-      } catch (e) {
-        console.log('Error parsing weather response: ' + e);
-      }
-    } else {
-      console.log('Weather request failed with status: ' + xhr.status);
+  Pebble.sendAppMessage(message, function() {
+    sending = false;
+    sendRetries = 0;
+    sendPending();
+  }, function(e) {
+    console.log('Failed to send to watch: ' + JSON.stringify(e));
+    if (sendRetries >= MAX_SEND_RETRIES) {
+      sending = false;
+      sendRetries = 0;
+      return;
     }
-  };
-  
-  xhr.onerror = function() {
-    console.log('Weather request error');
-  };
-  
-  xhr.send();
+    sendRetries++;
+    // Newer values win over the ones that failed
+    for (var key in pendingMessage) {
+      message[key] = pendingMessage[key];
+    }
+    pendingMessage = message;
+    setTimeout(function() {
+      sending = false;
+      sendPending();
+    }, 1000 * sendRetries);
+  });
 }
 
-function locationSuccess(pos) {
-  var coords = pos.coords.latitude + ',' + pos.coords.longitude;
-  console.log('Got location: ' + coords);
-  
-  fetchWeather(coords);
+// One property of a data instance in the given shape. Any of them can be missing.
+function getValue(instance, property, shape, field) {
+  var shapes = instance && instance.properties && instance.properties[property];
+  var value = shapes && shapes[shape] && shapes[shape][field];
+  return value === undefined ? null : value;
 }
 
-function locationError(err) {
-  console.log('Location error: ' + err.message);
+function getText(instance, property) {
+  return getValue(instance, property, 'shortText', 'text') ||
+         getValue(instance, property, 'longText', 'text') || '';
+}
+
+// Pebble's weather condition codes: the watch's day icon ID (night icons are 8
+// higher) and the word shown under it
+var WEATHER_CONDITIONS = {
+  sun: { icon: 0, word: 'Sunny' },
+  partly_cloudy: { icon: 1, word: 'Cloudy' },
+  cloudy: { icon: 2, word: 'Cloudy' },
+  light_rain: { icon: 3, word: 'Rain' },
+  heavy_rain: { icon: 4, word: 'Rain' },
+  light_snow: { icon: 5, word: 'Snow' },
+  heavy_snow: { icon: 6, word: 'Snow' },
+  rain_and_snow: { icon: 7, word: 'Snow' }
+};
+var ICON_GENERIC = 99;
+
+function isNight(instance) {
+  var sunrise = getValue(instance, 'sunrise', 'timestamp', 'value');
+  var sunset = getValue(instance, 'sunset', 'timestamp', 'value');
+  if (sunrise === null || sunset === null) {
+    var hour = new Date().getHours();
+    return hour < 6 || hour >= 20;
+  }
+  // Compare times of day, so it doesn't matter if they are for another date
+  var DAY = 24 * 60 * 60;
+  function secondsAfterSunrise(time) {
+    return (((time - sunrise) % DAY) + DAY) % DAY;
+  }
+  return secondsAfterSunrise(Date.now() / 1000) >= secondsAfterSunrise(sunset);
+}
+
+function buildWeather(instances) {
+  // The first instance is the first place in the Pebble app's weather list
+  var place = instances[0];
+  var dictionary = {};
+  if (!place) {
+    dictionary[MessageKeys.Condition] = 'No place';
+    return dictionary;
+  }
   
-  // Fall back to ZIP code if available
-  var stored = localStorage.getItem("clay-settings");
-  var currentSettings = stored ? JSON.parse(stored) : {};
-  var zipCode = getString(currentSettings, 'ZipCode', '');
+  var temperature = getValue(place, 'temperature', 'numericValue', 'value');
+  if (temperature !== null) {
+    // The watch expects Fahrenheit and converts it to the chosen unit
+    var unit = getValue(place, 'temperature', 'numericValue', 'unit') || '';
+    var fahrenheit = unit.indexOf('C') !== -1 ? temperature * 9 / 5 + 32 : temperature;
+    dictionary[MessageKeys.Temperature] = Math.round(fahrenheit);
+  }
   
-  if (zipCode && zipCode.length > 0) {
-    fetchWeather(zipCode);
-  } else {
-    console.log('No fallback location available');
+  var night = isNight(place);
+  var condition = WEATHER_CONDITIONS[getText(place, 'condition_code')];
+  var word = condition ? condition.word : '--';
+  if (word === 'Sunny' && night) {
+    word = 'Clear';
+  }
+  // Fog and storms have no code of their own
+  var special = getText(place, 'condition').match(/fog|mist|storm/i);
+  if (special) {
+    word = special[0].charAt(0).toUpperCase() + special[0].slice(1).toLowerCase();
+  }
+  dictionary[MessageKeys.Condition] = word;
+  dictionary[MessageKeys.WeatherIcon] = condition ? condition.icon + (night ? 8 : 0) : ICON_GENERIC;
+  return dictionary;
+}
+
+// Shorten to a number of UTF-8 bytes without splitting a character
+function truncateUtf8(text, maxBytes) {
+  var bytes = 0;
+  for (var i = 0; i < text.length; i++) {
+    var code = text.charCodeAt(i);
+    var isPair = code >= 0xD800 && code <= 0xDBFF;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : isPair ? 4 : 3;
+    if (bytes > maxBytes) return text.slice(0, i);
+    if (isPair) i++;
+  }
+  return text;
+}
+
+function buildEventMessage(text) {
+  var dictionary = {};
+  dictionary[MessageKeys.EventStart] = 0;
+  dictionary[MessageKeys.EventAllDay] = 0;
+  dictionary[MessageKeys.EventTitle] = text;
+  return dictionary;
+}
+
+function buildCalendar(instances) {
+  var DAY = 24 * 60 * 60;
+  var now = Date.now() / 1000;
+  var tomorrow = new Date();
+  tomorrow.setHours(24, 0, 0, 0);
+  tomorrow = tomorrow.getTime() / 1000;
+  
+  var events = [];
+  instances.forEach(function(instance) {
+    var start = getValue(instance, 'starts_at', 'timestamp', 'value');
+    if (start === null) return;
+    var allDay = getValue(instance, 'all_day', 'boolean', 'value') === true;
+    var end = getValue(instance, 'ends_at', 'timestamp', 'value');
+    if (allDay && start % DAY === 0) {
+      // Midnight UTC stands for a date, so move it to midnight here
+      var offset = new Date(start * 1000).getTimezoneOffset() * 60;
+      start += offset;
+      end = end === null ? null : end + offset;
+    }
+    // Keep a timed event for 5 minutes after it starts, and an all-day one
+    // until it is over
+    var until = allDay ? Math.max(end || 0, start + DAY) : start + 5 * 60;
+    if (until <= now) return;
+    events.push({
+      start: start,
+      allDay: allDay,
+      // Timed events today come first, then all-day ones, then later days
+      rank: start >= tomorrow ? 2 : allDay ? 1 : 0,
+      title: getText(instance, 'name') || 'Event'
+    });
+  });
+  if (events.length === 0) {
+    return buildEventMessage('No events');
+  }
+  
+  events.sort(function(a, b) {
+    return a.rank - b.rank || a.start - b.start;
+  });
+  var next = events[0];
+  var dictionary = {};
+  dictionary[MessageKeys.EventStart] = Math.round(next.start);
+  dictionary[MessageKeys.EventAllDay] = next.allDay ? 1 : 0;
+  dictionary[MessageKeys.EventTitle] = truncateUtf8(next.title, 47);
+  return dictionary;
+}
+
+function buildPhone(instances) {
+  var level = getValue(instances[0], 'battery_level', 'numericValue', 'value');
+  var dictionary = {};
+  dictionary[MessageKeys.PhoneBattery] = level === null ? -1 : Math.round(level);
+  return dictionary;
+}
+
+// Data built into the Pebble app (version 2.0.0 and later). The bits must match
+// the DATA_ values in src/c/modules.c.
+var sources = [
+  {
+    bit: 1,
+    category: 'weather',
+    item: 'location',
+    properties: ['temperature', 'condition', 'condition_code', 'sunrise', 'sunset'],
+    build: buildWeather,
+    buildError: function(text) {
+      var dictionary = {};
+      dictionary[MessageKeys.Condition] = text.word;
+      return dictionary;
+    }
+  },
+  {
+    bit: 2,
+    category: 'calendar',
+    item: 'event',
+    properties: ['name', 'starts_at', 'ends_at', 'all_day'],
+    build: buildCalendar,
+    buildError: function(text) {
+      return buildEventMessage(text.sentence);
+    }
+  },
+  {
+    bit: 4,
+    category: 'phone',
+    item: 'phone_state',
+    properties: ['battery_level'],
+    build: buildPhone,
+    buildError: function() {
+      return buildPhone([]);
+    }
+  }
+];
+
+var ERROR_NOT_ALLOWED = { word: 'Blocked', sentence: 'Allow access in Pebble app' };
+var ERROR_OLD_APP = { word: 'Update', sentence: 'Update the Pebble app' };
+var ERROR_UNAVAILABLE = { word: '--', sentence: 'Not available' };
+
+function sendSource(source) {
+  var dictionary = null;
+  if (source.instances) {
+    dictionary = source.build(source.instances);
+  } else if (source.error) {
+    dictionary = source.buildError(source.error);
+  }
+  if (dictionary) {
+    source.lastSent = JSON.stringify(dictionary);
+    sendToWatch(dictionary);
   }
 }
 
-function getWeather() {
-  var stored = localStorage.getItem("clay-settings");
-  var currentSettings = stored ? JSON.parse(stored) : {};
-  var useCelsius = getBool(currentSettings, "TemperatureUnit", false);
-  var useGPS = getBool(currentSettings, 'UseGPS', true); // Default to true
-  var zipCode = getString(currentSettings, 'ZipCode', '');
-  
-  console.log('Getting weather - GPS: ' + useGPS + ', ZIP: ' + zipCode + ', Celsius: ' + useCelsius);
-  
-  if (useGPS) {
-    // Use GPS location
-    navigator.geolocation.getCurrentPosition(
-      locationSuccess,
-      locationError,
-      {
-        timeout: 15000,
-        maximumAge: 60000
+function stopSource(source) {
+  if (source.subscription) {
+    source.subscription.unsubscribe();
+    source.subscription = null;
+  }
+}
+
+function startSource(source) {
+  if (typeof Pebble.subscribeToSource !== 'function') {
+    source.error = ERROR_OLD_APP;
+    return;
+  }
+  try {
+    source.subscription = Pebble.subscribeToSource({
+      category: source.category,
+      item: source.item,
+      properties: source.properties,
+      onData: function(envelope) {
+        source.instances = envelope.instances || [];
+        source.error = null;
+        // The Pebble app can repeat a reading; only wake the watch for news
+        if (JSON.stringify(source.build(source.instances)) !== source.lastSent) {
+          sendSource(source);
+        }
+      },
+      onError: function(err) {
+        console.log('No ' + source.category + ' data: ' + err.code + ' ' + err.message);
+        source.error = err.code === 'PERMISSION_DENIED' ? ERROR_NOT_ALLOWED : ERROR_UNAVAILABLE;
+        if (source.error === ERROR_NOT_ALLOWED) {
+          source.instances = null;
+        }
+        // Otherwise keep showing the last good reading, if there is one
+        if (!source.instances) {
+          sendSource(source);
+        }
       }
-    );
-  } else if (zipCode.length > 0) {
-    // Use manual ZIP code/city
-    fetchWeather(zipCode);
-  } else {
-    console.log('No location method configured');
+    });
+  } catch (err) {
+    console.log('Could not read ' + source.category + ': ' + err);
+    source.error = ERROR_UNAVAILABLE;
   }
+}
+
+// Read the sources the watch asked for, stop the others, and send what is known
+function updateSources(mask) {
+  sources.forEach(function(source) {
+    if (!(mask & source.bit)) {
+      stopSource(source);
+      source.instances = null;
+      source.error = null;
+      source.lastSent = null;
+      return;
+    }
+    // Start over after an error, in case it was solved since
+    if (source.error) {
+      stopSource(source);
+    }
+    if (!source.subscription) {
+      startSource(source);
+    }
+    sendSource(source);
+  });
 }
 
 // Listen for when the watchface is opened
 Pebble.addEventListener('ready', function() {
   console.log('PebbleKit JS ready!');
   
-  // Send the saved temperature unit to the watch immediately. If the phone has
-  // no saved value, leave the watch's persisted setting alone.
-  if (hasSetting(globalSettings, 'TemperatureUnit')) {
-    var settingsDict = {};
-    settingsDict[MessageKeys.TemperatureUnit] = getBool(globalSettings, 'TemperatureUnit', false) ? 1 : 0;
-    console.log('Sending initial TemperatureUnit setting: ' + settingsDict[MessageKeys.TemperatureUnit]);
-    Pebble.sendAppMessage(settingsDict, function() {
-      console.log('Initial settings sent');
-    }, function(e) {
-      console.log('Failed to send initial settings: ' + JSON.stringify(e));
-    });
-  }
+  // The watch answers with the data its modules need
+  var dictionary = {};
+  dictionary[MessageKeys.PhoneReady] = 1;
   
-  // Get initial weather
-  getWeather();
+  // Include the saved temperature unit. If the phone has no saved value, leave
+  // the watch's persisted setting alone.
+  if (hasSetting(globalSettings, 'TemperatureUnit')) {
+    dictionary[MessageKeys.TemperatureUnit] = getBool(globalSettings, 'TemperatureUnit', false) ? 1 : 0;
+  }
+  sendToWatch(dictionary);
 });
 
 // Listen for messages from the watch
 Pebble.addEventListener('appmessage', function(e) {
   console.log('AppMessage received: ' + JSON.stringify(e.payload));
   
-  // Watch is requesting weather update
-  if (e.payload.Temperature !== undefined) {
-    getWeather();
+  if (e.payload.RequestData !== undefined) {
+    updateSources(e.payload.RequestData);
   }
 });
 
@@ -299,7 +399,7 @@ Pebble.addEventListener('webviewclosed', function(e) {
   globalSettings = flatSettings;  // Update global state with flattened format
   
   // Persist the latest settings (same flattened format Clay uses) so
-  // periodic weather updates use the correct values
+  // the next launch starts with the correct values
   try {
     localStorage.setItem('clay-settings', JSON.stringify(flatSettings));
   } catch (err) {
@@ -324,7 +424,7 @@ Pebble.addEventListener('webviewclosed', function(e) {
     if (module !== 0) { // Skip empty modules
       if (seen[module]) {
         hasDuplicate = true;
-        var moduleNames = ['', 'Date', 'Weather', 'Time', 'Stats'];
+        var moduleNames = ['', 'Date', 'Weather', 'Time', 'Stats', 'Calendar', 'Phone battery', 'Heart rate'];
         duplicateModule = moduleNames[module] || 'Unknown';
         break;
       }
@@ -334,15 +434,14 @@ Pebble.addEventListener('webviewclosed', function(e) {
   
   if (hasDuplicate) {
     console.log('ERROR: Duplicate module detected: ' + duplicateModule);
-    alert('Error: "' + duplicateModule + '" module is assigned to multiple quadrants. Each module can only appear once.');
+    Pebble.showSimpleNotificationToPebble('Modules',
+      duplicateModule + ' is chosen for more than one quadrant. Each module can only appear once.');
     return;
   }
   
   // Send settings to watch
   var dictionary = {};
   dictionary[MessageKeys.TemperatureUnit] = (settings.TemperatureUnit && settings.TemperatureUnit.value) ? 1 : 0;
-  dictionary[MessageKeys.UseGPS] = (settings.UseGPS && settings.UseGPS.value !== false) ? 1 : 0;
-  dictionary[MessageKeys.ZipCode] = (settings.ZipCode && settings.ZipCode.value) || '';
   dictionary[MessageKeys.Quadrant1Module] = modules[0];
   dictionary[MessageKeys.Quadrant2Module] = modules[1];
   dictionary[MessageKeys.Quadrant3Module] = modules[2];
@@ -388,40 +487,6 @@ Pebble.addEventListener('webviewclosed', function(e) {
   
   console.log('Sending settings to watch: ' + JSON.stringify(dictionary));
   
-  Pebble.sendAppMessage(dictionary,
-    function() {
-      console.log('Settings sent successfully');
-      
-      // Fetch weather with the updated settings from the event (not localStorage yet)
-      var useCelsius = !!(settings.TemperatureUnit && settings.TemperatureUnit.value);
-      var useGPS = (settings.UseGPS && settings.UseGPS.value !== false);
-      var zipCode = (settings.ZipCode && settings.ZipCode.value) || '';
-      
-      console.log('Fetching weather with updated settings - Celsius: ' + useCelsius + ', GPS: ' + useGPS);
-      
-      if (useGPS) {
-        navigator.geolocation.getCurrentPosition(
-          function(pos) {
-            var coords = pos.coords.latitude + ',' + pos.coords.longitude;
-            fetchWeather(coords);
-          },
-          function(err) {
-            console.log('Location error: ' + err.message);
-            if (zipCode.length > 0) {
-              fetchWeather(zipCode);
-            }
-          },
-          {
-            timeout: 15000,
-            maximumAge: 60000
-          }
-        );
-      } else if (zipCode.length > 0) {
-        fetchWeather(zipCode);
-      }
-    },
-    function(e) {
-      console.log('Failed to send settings: ' + JSON.stringify(e));
-    }
-  );
+  // The watch asks for new data itself if its modules changed
+  sendToWatch(dictionary);
 });

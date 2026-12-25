@@ -25,21 +25,8 @@ module.exports = [
         "defaultValue": false
       },
       {
-        "type": "toggle",
-        "messageKey": "UseGPS",
-        "label": "Auto Location (GPS)",
-        "description": "Use phone's GPS for weather location",
-        "defaultValue": true
-      },
-      {
-        "type": "input",
-        "messageKey": "ZipCode",
-        "defaultValue": "",
-        "label": "ZIP Code / City",
-        "description": "Enter ZIP code or city name (used when GPS is off)",
-        "attributes": {
-          "placeholder": "e.g., 90210 or London"
-        }
+        "type": "text",
+        "defaultValue": "Weather comes from the Pebble app and shows the first place in its weather list. To change it, reorder the places in the Pebble app."
       }
     ]
   },
@@ -52,7 +39,7 @@ module.exports = [
       },
       {
         "type": "text",
-        "defaultValue": "Drag modules to different quadrants. Each module can only appear once."
+        "defaultValue": "Choose a module for each quadrant. Each module can only appear once."
       },
       {
         "type": "select",
@@ -64,7 +51,10 @@ module.exports = [
           { "label": "Date", "value": "1" },
           { "label": "Weather", "value": "2" },
           { "label": "Time", "value": "3" },
-          { "label": "Stats (Battery + Steps)", "value": "4" }
+          { "label": "Stats (Battery + Steps)", "value": "4" },
+          { "label": "Calendar (Next event)", "value": "5" },
+          { "label": "Phone battery", "value": "6" },
+          { "label": "Heart rate (Pebble 2 and Time 2)", "value": "7" }
         ]
       },
       {
@@ -77,7 +67,10 @@ module.exports = [
           { "label": "Date", "value": "1" },
           { "label": "Weather", "value": "2" },
           { "label": "Time", "value": "3" },
-          { "label": "Stats (Battery + Steps)", "value": "4" }
+          { "label": "Stats (Battery + Steps)", "value": "4" },
+          { "label": "Calendar (Next event)", "value": "5" },
+          { "label": "Phone battery", "value": "6" },
+          { "label": "Heart rate (Pebble 2 and Time 2)", "value": "7" }
         ]
       },
       {
@@ -90,7 +83,10 @@ module.exports = [
           { "label": "Date", "value": "1" },
           { "label": "Weather", "value": "2" },
           { "label": "Time", "value": "3" },
-          { "label": "Stats (Battery + Steps)", "value": "4" }
+          { "label": "Stats (Battery + Steps)", "value": "4" },
+          { "label": "Calendar (Next event)", "value": "5" },
+          { "label": "Phone battery", "value": "6" },
+          { "label": "Heart rate (Pebble 2 and Time 2)", "value": "7" }
         ]
       },
       {
@@ -103,7 +99,10 @@ module.exports = [
           { "label": "Date", "value": "1" },
           { "label": "Weather", "value": "2" },
           { "label": "Time", "value": "3" },
-          { "label": "Stats (Battery + Steps)", "value": "4" }
+          { "label": "Stats (Battery + Steps)", "value": "4" },
+          { "label": "Calendar (Next event)", "value": "5" },
+          { "label": "Phone battery", "value": "6" },
+          { "label": "Heart rate (Pebble 2 and Time 2)", "value": "7" }
         ]
       }
     ]

@@ -52,6 +52,9 @@ Each quadrant can display one of the following modules:
 | 🌤️ **Weather** | Current conditions | Weather icon, temperature, condition text |
 | 🕐 **Time** | Digital clock | Hour and minute in large, readable format |
 | 📊 **Stats** | Device statistics | Battery level with icon, step count |
+| 🗓️ **Calendar** | Your next event | Day, start time and event name |
+| 📱 **Phone battery** | Your phone's charge | Percentage with a battery bar |
+| ❤️ **Heart rate** | Latest reading from the watch | Beats per minute (Pebble 2 and Pebble Time 2 only) |
 | ⬜ **Empty** | Blank quadrant | Clean, minimalist option |
 
 ### 🎨 Standout Features
@@ -75,53 +78,39 @@ Your preferences are saved directly on the watch. Configure once, and your perfe
 
 #### ⚡ **Battery Efficient**
 - Updates only when needed (minute-based for time, event-based for stats)
-- Weather refreshes every 30 minutes to conserve battery and API calls
+- Weather, calendar and phone battery refresh when they change, and at least every 30 minutes
+- The phone only reads the data your chosen modules show
 - Efficient memory management with proper resource cleanup
 
 ---
 
-## 🌦️ Weather API Integration
+## 🌦️ Weather, Calendar and Phone Data
 
-Modules uses the **WeatherAPI.com** service to deliver accurate, real-time weather data to your wrist.
+Modules reads its data from the **Pebble app** on your phone (version 2.0.0 or later). It needs no API key, no account and no internet access of its own.
 
-### How It Works
+| Data | Pebble source | Permission |
+|------|---------------|------------|
+| Weather | `weather/location` | Location |
+| Next event | `calendar/event` | Calendar (asked for only if you use the Calendar module) |
+| Phone battery | `phone/phone_state` | None |
 
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   Pebble     │────▶│  Companion   │────▶│  WeatherAPI  │
-│   Watch      │     │  Phone App   │     │    Server    │
-└──────────────┘     └──────────────┘     └──────────────┘
-       ▲                    │                     │
-       │                    │◀────────────────────┘
-       │                    │   JSON Response
-       └────────────────────┘
-         AppMessage Protocol
-```
+Steps and heart rate come from the watch itself and use the Health permission.
 
-1. **Location Detection**: The companion app on your phone determines your location via:
-   - **GPS** (default): Automatic location using your phone's GPS
-   - **Manual Entry**: ZIP code or city name for privacy-conscious users
+### Choosing the Weather Location
 
-2. **API Request**: Weather data is fetched from WeatherAPI.com including:
-   - Current temperature (°F or °C)
-   - Weather condition text
-   - Condition code for icon mapping
+The watchface shows the first place in the Pebble app's weather list. To see another town, reorder the places in the Pebble app.
 
-3. **Smart Icon Mapping**: The watchface intelligently maps weather condition codes to appropriate icons:
-   - ☀️ Sunny/Clear
-   - ⛅ Partly Cloudy
-   - ☁️ Cloudy/Overcast
-   - 🌧️ Light Rain
-   - 🌧️ Heavy Rain
-   - 🌨️ Light Snow
-   - ❄️ Heavy Snow
-   - 🌨️ Mixed Rain/Snow
-   - 🌫️ Fog/Mist (mapped to cloudy)
+### Weather Icons
 
-4. **Automatic Updates**: Weather refreshes:
-   - On watchface load
-   - Every 30 minutes while active
-   - After settings changes
+Sunny or clear, partly cloudy, cloudy, light rain, heavy rain, light snow, heavy snow, and mixed rain and snow. Clear and partly cloudy nights show a moon.
+
+### If the Data Does Not Appear
+
+| On the watch | What to do |
+|--------------|------------|
+| **Blocked** or **Allow access in Pebble app** | Allow the permission for Modules in the Pebble app |
+| **Update** or **Update the Pebble app** | Install Pebble app 2.0.0 or later |
+| **No place** | Add a place to the weather list in the Pebble app |
 
 ### Weather Settings
 
@@ -129,8 +118,6 @@ Modules uses the **WeatherAPI.com** service to deliver accurate, real-time weath
 |---------|-------------|
 | **Temperature Unit** | Toggle between Fahrenheit (°F) and Celsius (°C) |
 | **Alternative day and night icons** | Larger weather icons with night variants (hides the condition text) |
-| **Auto Location (GPS)** | Use phone's GPS for automatic location |
-| **ZIP Code / City** | Manual location entry (used when GPS is disabled) |
 
 ---
 
@@ -159,7 +146,7 @@ Each quadrant has a dropdown selector:
 └───────────────────────────────────────────┘
 ```
 
-**⚠️ Important**: Each module can only appear in one quadrant at a time. The app will alert you if you try to assign the same module to multiple locations.
+**⚠️ Important**: Each module can only appear in one quadrant at a time. Your watch will show a notice if you try to assign the same module to multiple locations.
 
 ### Background Customization
 
@@ -277,7 +264,7 @@ myfirstproject/
 
 - **Pebble SDK 3.0**: Core watchface development
 - **Rebble Clay** (`@rebble/clay`): Configuration framework for settings UI
-- **WeatherAPI.com**: Real-time weather data provider
+- **Pebble app data sources** (`Pebble.subscribeToSource`): Weather, calendar and phone battery
 - **AppMessage**: Pebble ↔ Phone communication protocol
 
 ### Resource Usage
@@ -286,7 +273,7 @@ myfirstproject/
 |----------|-------|
 | **Memory** | ~2KB persistent storage for settings |
 | **Battery** | Optimized minute-based updates |
-| **Network** | Weather updates every 30 minutes |
+| **Network** | None of its own; the Pebble app supplies the data |
 
 ---
 
@@ -304,7 +291,7 @@ Contributions are welcome! Whether it's bug fixes, new modules, or improved docu
 
 Looking for inspiration on what to build next? Check out our comprehensive **[FEATURES.md](FEATURES.md)** file which includes:
 
-- 40+ potential new module ideas (Calendar, Health, Weather, Productivity, and more)
+- 40+ potential new module ideas (Health, Weather, Productivity, and more)
 - 25+ non-module feature enhancements (Layout options, Interactions, Smart features)
 - Implementation priority suggestions
 - Feasibility ratings for each feature
@@ -316,7 +303,7 @@ Quick teaser of some popular module ideas:
 - 🌙 Moon phase display
 - ⏱️ Countdown timer & Stopwatch
 - 🌍 World clock
-- 💪 Enhanced fitness modules (Heart rate, Calories, Active minutes)
+- 💪 Enhanced fitness modules (Calories, Active minutes)
 - 📊 Pomodoro timer for productivity
 
 **[View the complete feature list →](FEATURES.md)**
@@ -332,7 +319,6 @@ This project is open source and available under the [MIT License](LICENSE).
 ## 🙏 Acknowledgments
 
 - **[Rebble Alliance](https://rebble.io/)** - For keeping the Pebble dream alive
-- **[WeatherAPI.com](https://www.weatherapi.com/)** - Weather data provider
 - **[Rebble Clay](https://github.com/pebble-dev/clay)** - Configuration framework
 - **[Andy Hudson-Smith (@digitalurban)](https://github.com/digitalurban)** - Alternative day/night weather icons and the Celsius setting fix
 - The entire **Pebble Community** - For years of innovation and support

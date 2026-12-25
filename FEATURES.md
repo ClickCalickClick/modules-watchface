@@ -782,7 +782,7 @@ These are enhancements to the watchface that aren't specific modules but would i
 - **Graceful Degradation**: Handle missing sensors/APIs elegantly
 
 ### API Integrations Needed
-- **Weather**: Already implemented (WeatherAPI.com)
+- **Weather**: Already implemented (Pebble app data)
 - **Calendar**: Phone calendar API access
 - **Cryptocurrency**: CoinGecko or similar free API
 - **Stocks**: Alpha Vantage or Yahoo Finance

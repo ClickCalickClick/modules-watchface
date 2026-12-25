@@ -1,7 +1,7 @@
 {
   "name": "modules-watchface",
   "author": "ClickCalickClick",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "keywords": ["pebble-app"],
   "private": true,
   "dependencies": {
@@ -29,8 +29,8 @@
       "WeatherIcon",
       "TemperatureUnit",
       "AltWeatherLayout",
-      "UseGPS",
-      "ZipCode",
+      "RetiredUseGPS",
+      "RetiredZipCode",
       "Quadrant1Module",
       "Quadrant2Module",
       "Quadrant3Module",
@@ -50,7 +50,13 @@
       "Quadrant1TextColor",
       "Quadrant2TextColor",
       "Quadrant3TextColor",
-      "Quadrant4TextColor"
+      "Quadrant4TextColor",
+      "PhoneReady",
+      "RequestData",
+      "EventTitle",
+      "EventStart",
+      "EventAllDay",
+      "PhoneBattery"
     ],
     "resources": {
       "media": [
@@ -259,14 +265,13 @@
         "required": false
       },
       {
-        "name": "Internet",
-        "parameters": { "domains": ["api.weatherapi.com"] },
-        "reason": "To get the weather",
-        "required": true
+        "name": "Calendar",
+        "reason": "To show your next event, if you use the Calendar module",
+        "required": false
       },
       {
         "name": "Health",
-        "reason": "To show your step count",
+        "reason": "To show your step count and heart rate",
         "required": false
       }
     ]
