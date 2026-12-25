@@ -758,6 +758,13 @@ static void update_temperature_display() {
   text_layer_set_text(s_temperature_layer, s_temperature_buffer);
 }
 
+// Module choice from a settings tuple. Clay sends dropdown values as strings
+// ("1"), while our own phone code sends them as integers.
+static ModuleType module_from_tuple(const Tuple *tuple) {
+  int value = tuple->type == TUPLE_CSTRING ? atoi(tuple->value->cstring) : (int)tuple->value->int32;
+  return (value >= MODULE_EMPTY && value <= MODULE_STATS) ? (ModuleType)value : MODULE_EMPTY;
+}
+
 // Inbox received callback
 static void inbox_received_callback(DictionaryIterator *iterator, void *context) {
   APP_LOG(APP_LOG_LEVEL_DEBUG, "=== inbox_received_callback START ===");
@@ -856,7 +863,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   }
   
   if (q1_tuple) {
-    ModuleType new_module = (ModuleType)q1_tuple->value->int32;
+    ModuleType new_module = module_from_tuple(q1_tuple);
     if (s_quadrant_modules[0] != new_module) {
       s_quadrant_modules[0] = new_module;
       persist_write_int(PERSIST_KEY_Q1_MODULE, new_module);
@@ -866,7 +873,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   }
   
   if (q2_tuple) {
-    ModuleType new_module = (ModuleType)q2_tuple->value->int32;
+    ModuleType new_module = module_from_tuple(q2_tuple);
     if (s_quadrant_modules[1] != new_module) {
       s_quadrant_modules[1] = new_module;
       persist_write_int(PERSIST_KEY_Q2_MODULE, new_module);
@@ -876,7 +883,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   }
   
   if (q3_tuple) {
-    ModuleType new_module = (ModuleType)q3_tuple->value->int32;
+    ModuleType new_module = module_from_tuple(q3_tuple);
     if (s_quadrant_modules[2] != new_module) {
       s_quadrant_modules[2] = new_module;
       persist_write_int(PERSIST_KEY_Q3_MODULE, new_module);
@@ -886,7 +893,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   }
   
   if (q4_tuple) {
-    ModuleType new_module = (ModuleType)q4_tuple->value->int32;
+    ModuleType new_module = module_from_tuple(q4_tuple);
     if (s_quadrant_modules[3] != new_module) {
       s_quadrant_modules[3] = new_module;
       persist_write_int(PERSIST_KEY_Q4_MODULE, new_module);

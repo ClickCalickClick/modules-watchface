@@ -279,12 +279,14 @@ Pebble.addEventListener('appmessage', function(e) {
 
 // Listen for when settings are saved
 Pebble.addEventListener('webviewclosed', function(e) {
-  if (e && !e.response) {
+  if (!e || !e.response) {
     return;
   }
   
   // Settings were saved, update global state and persist
-  var settings = JSON.parse(e.response);
+  // (the response can arrive still URL-encoded, depending on the phone app)
+  var response = e.response.charAt(0) === '{' ? e.response : decodeURIComponent(e.response);
+  var settings = JSON.parse(response);
   // Flatten settings before storing in globalSettings
   var flatSettings = {};
   for (var key in settings) {
