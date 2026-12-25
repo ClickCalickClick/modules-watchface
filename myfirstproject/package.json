@@ -1,7 +1,7 @@
 {
   "name": "modules-watchface",
   "author": "ClickCalickClick",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "keywords": ["pebble-app"],
   "private": true,
   "dependencies": {
@@ -251,6 +251,24 @@
         }
       ]
     },
-    "capabilities": []
+    "capabilities": [],
+    "usesPermissions": [
+      {
+        "name": "Location",
+        "reason": "To show the weather where you are",
+        "required": false
+      },
+      {
+        "name": "Internet",
+        "parameters": { "domains": ["api.weatherapi.com"] },
+        "reason": "To get the weather",
+        "required": true
+      },
+      {
+        "name": "Health",
+        "reason": "To show your step count",
+        "required": false
+      }
+    ]
   }
 }
