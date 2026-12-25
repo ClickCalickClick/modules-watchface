@@ -263,6 +263,11 @@
         "parameters": { "domains": ["api.weatherapi.com"] },
         "reason": "To get the weather",
         "required": true
+      },
+      {
+        "name": "Health",
+        "reason": "To show your step count",
+        "required": false
       }
     ]
   }
