@@ -9,8 +9,17 @@ typedef enum {
   MODULE_DATE = 1,
   MODULE_WEATHER = 2,
   MODULE_TIME = 3,
-  MODULE_STATS = 4
+  MODULE_STATS = 4,
+  MODULE_CALENDAR = 5,
+  MODULE_PHONE = 6,
+  MODULE_HEART = 7
 } ModuleType;
+
+// Data the phone supplies, sent to it as the RequestData bitmask. Must match
+// the sources in src/pkjs/index.js.
+#define DATA_WEATHER  (1 << 0)
+#define DATA_CALENDAR (1 << 1)
+#define DATA_PHONE    (1 << 2)
 
 // Persistence keys
 #define PERSIST_KEY_Q1_MODULE 100
@@ -80,6 +89,23 @@ static bool s_alt_weather_layout = false;
 static int s_current_temperature = 0;
 static bool s_has_temperature = false;
 static int s_current_icon_id = -1;
+
+// Next calendar event. With no start time, the title holds a message instead.
+static time_t s_event_start = 0;
+static bool s_event_all_day = false;
+static char s_event_title[48] = "--";
+
+// Phone battery percentage (-1 = unknown) and when it was last reported
+static int s_phone_battery = -1;
+static time_t s_phone_battery_time = 0;
+
+// Heart rate in beats per minute (0 = no reading)
+static int s_heart_rate = 0;
+static time_t s_heart_rate_time = 0;
+
+// Retries left for a data request the phone did not receive
+#define REQUEST_RETRIES 3
+static int s_request_retries = REQUEST_RETRIES;
 
 // Module assignments for each quadrant
 static ModuleType s_quadrant_modules[4] = {
@@ -203,6 +229,21 @@ static const GRect STATS_LAYOUTS[5] = {
   {{0, 82}, {100, 24}}   // steps label
 };
 
+#define FONT_HEADER         FONT_KEY_GOTHIC_18_BOLD
+#define FONT_EVENT_TIME     FONT_KEY_GOTHIC_24_BOLD
+#define FONT_EVENT_TITLE    FONT_KEY_GOTHIC_24
+#define FONT_PHONE_PERCENT  FONT_KEY_BITHAM_30_BLACK
+#define FONT_HEART_RATE     FONT_KEY_ROBOTO_BOLD_SUBSET_49
+
+static const GRect HEADER_LAYOUT = {{0, 5}, {100, 22}};
+static const GRect EVENT_TIME_LAYOUT = {{0, 22}, {100, 28}};
+static const GRect EVENT_TITLE_LAYOUT = {{3, 50}, {94, 54}};
+static const GRect PHONE_PERCENT_LAYOUT = {{0, 28}, {100, 36}};
+static const GRect PHONE_BAR_LAYOUT = {{20, 74}, {60, 22}};
+static const GRect HEART_ICON_LAYOUT = {{38, 10}, {24, 22}};
+static const GRect HEART_RATE_LAYOUT = {{0, 28}, {100, 54}};
+static const GRect HEART_LABEL_LAYOUT = {{0, 84}, {100, 22}};
+
 // Divider under the battery row: y offset and horizontal inset
 #define STATS_DIVIDER_Y 44
 #define STATS_DIVIDER_INSET 8
@@ -259,6 +300,21 @@ static const GRect STATS_LAYOUTS[5] = {
   {{0, 60}, {72, 76}}    // steps label
 };
 
+#define FONT_HEADER         FONT_KEY_GOTHIC_14_BOLD
+#define FONT_EVENT_TIME     FONT_KEY_GOTHIC_18_BOLD
+#define FONT_EVENT_TITLE    FONT_KEY_GOTHIC_18
+#define FONT_PHONE_PERCENT  FONT_KEY_GOTHIC_28_BOLD
+#define FONT_HEART_RATE     FONT_KEY_BITHAM_30_BLACK
+
+static const GRect HEADER_LAYOUT = {{0, 2}, {72, 16}};
+static const GRect EVENT_TIME_LAYOUT = {{0, 16}, {72, 20}};
+static const GRect EVENT_TITLE_LAYOUT = {{2, 37}, {68, 40}};
+static const GRect PHONE_PERCENT_LAYOUT = {{0, 16}, {72, 32}};
+static const GRect PHONE_BAR_LAYOUT = {{14, 54}, {44, 17}};
+static const GRect HEART_ICON_LAYOUT = {{27, 8}, {18, 16}};
+static const GRect HEART_RATE_LAYOUT = {{0, 25}, {72, 34}};
+static const GRect HEART_LABEL_LAYOUT = {{0, 61}, {72, 16}};
+
 #define STATS_DIVIDER_Y 32
 #define STATS_DIVIDER_INSET 6
 
@@ -285,6 +341,146 @@ static GRect get_content_rect(int quadrant) {
 #else
   return get_quadrant_rect(quadrant);
 #endif
+}
+
+static bool is_module_used(ModuleType module) {
+  for (int q = 0; q < 4; q++) {
+    if (s_quadrant_modules[q] == module) return true;
+  }
+  return false;
+}
+
+static GRect offset_rect(GRect rect, GPoint origin) {
+  rect.origin.x += origin.x;
+  rect.origin.y += origin.y;
+  return rect;
+}
+
+static void draw_centered_text(GContext *ctx, const char *text, const char *font_key, GRect box) {
+  graphics_draw_text(ctx, text, fonts_get_system_font(font_key), box,
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
+// Small text needs a heavier font on the dithered gray of B&W Pebbles
+static const char *legible_font(int quadrant, const char *font_key) {
+#ifndef PBL_COLOR
+  if (s_quadrant_backgrounds[quadrant]) return FONT_KEY_GOTHIC_18_BOLD;
+#endif
+  return font_key;
+}
+
+static void draw_header(GContext *ctx, const char *text, int quadrant, GRect box) {
+  const char *font_key = legible_font(quadrant, FONT_HEADER);
+#ifndef PBL_COLOR
+  if (s_quadrant_backgrounds[quadrant]) {
+    // The heavier font is 4px taller
+    box.origin.y -= 4;
+    box.size.h += 4;
+  }
+#endif
+  draw_centered_text(ctx, text, font_key, box);
+}
+
+// CALENDAR module: day, start time and name of the next event
+static void draw_calendar_module(GContext *ctx, int quadrant, GPoint origin) {
+  GRect title_box = EVENT_TITLE_LAYOUT;
+#if defined(PBL_ROUND)
+  // The lower quadrants narrow towards the bottom of the circle, so keep the
+  // title close to the center line there
+  if (quadrant >= 2) {
+    title_box.size.w = 80;
+    title_box.origin.x = (quadrant == 2) ? ROUND_CONTENT_W - 83 : 3;
+  }
+#endif
+
+  if (s_event_start == 0) {
+    draw_header(ctx, "EVENTS", quadrant, offset_rect(HEADER_LAYOUT, origin));
+    title_box.size.h += title_box.origin.y - EVENT_TIME_LAYOUT.origin.y;
+    title_box.origin.y = EVENT_TIME_LAYOUT.origin.y;
+    draw_centered_text(ctx, s_event_title, legible_font(quadrant, FONT_EVENT_TITLE), offset_rect(title_box, origin));
+    return;
+  }
+
+  char day[12];
+  time_t now = time(NULL);
+  struct tm today = *localtime(&now);
+  struct tm event = *localtime(&s_event_start);
+  if ((event.tm_yday == today.tm_yday && event.tm_year == today.tm_year) || s_event_start < now) {
+    snprintf(day, sizeof(day), "TODAY");
+  } else {
+    // A weekday name is only clear for the next six days
+    bool this_week = s_event_start - now < 6 * SECONDS_PER_DAY;
+    strftime(day, sizeof(day), this_week ? "%a" : "%b %e", &event);
+    for (int i = 0; day[i]; i++) {
+      day[i] = toupper((unsigned char)day[i]);
+    }
+  }
+  draw_header(ctx, day, quadrant, offset_rect(HEADER_LAYOUT, origin));
+
+  char start[12];
+  if (s_event_all_day) {
+    snprintf(start, sizeof(start), "All day");
+  } else {
+    strftime(start, sizeof(start), clock_is_24h_style() ? "%H:%M" : "%I:%M %p", &event);
+  }
+  draw_centered_text(ctx, start[0] == '0' && !clock_is_24h_style() ? start + 1 : start,
+                     FONT_EVENT_TIME, offset_rect(EVENT_TIME_LAYOUT, origin));
+  draw_centered_text(ctx, s_event_title, legible_font(quadrant, FONT_EVENT_TITLE), offset_rect(title_box, origin));
+}
+
+// PHONE module: battery percentage and a matching battery bar
+static void draw_phone_module(GContext *ctx, int quadrant, GPoint origin) {
+  // The phone reports at least every 30 minutes, so an older value means it
+  // is out of reach
+  bool known = s_phone_battery >= 0 && time(NULL) - s_phone_battery_time < 45 * SECONDS_PER_MINUTE;
+  char percent[16];
+  if (known) {
+    snprintf(percent, sizeof(percent), "%d%%", s_phone_battery);
+  } else {
+    snprintf(percent, sizeof(percent), "--");
+  }
+  draw_header(ctx, "PHONE", quadrant, offset_rect(HEADER_LAYOUT, origin));
+  draw_centered_text(ctx, percent, FONT_PHONE_PERCENT, offset_rect(PHONE_PERCENT_LAYOUT, origin));
+
+  GRect bar = offset_rect(PHONE_BAR_LAYOUT, origin);
+  graphics_context_set_stroke_width(ctx, 1);
+  graphics_draw_round_rect(ctx, bar, 3);
+  graphics_draw_round_rect(ctx, grect_crop(bar, 1), 2);
+  graphics_fill_rect(ctx, GRect(bar.origin.x + bar.size.w, bar.origin.y + bar.size.h / 3,
+                                3, bar.size.h - 2 * (bar.size.h / 3)), 0, GCornerNone);
+  if (known) {
+    GRect level = grect_crop(bar, 4);
+    level.size.w = level.size.w * s_phone_battery / 100;
+    graphics_fill_rect(ctx, level, 0, GCornerNone);
+  }
+}
+
+// HEART module: beats per minute from the watch's own sensor
+static void draw_heart_module(GContext *ctx, int quadrant, GPoint origin) {
+  GRect icon = offset_rect(HEART_ICON_LAYOUT, origin);
+  int16_t radius = icon.size.w / 4;
+  int16_t lobe_y = icon.origin.y + radius;
+  int16_t center_x = icon.origin.x + icon.size.w / 2;
+  graphics_fill_circle(ctx, GPoint(center_x - radius, lobe_y), radius);
+  graphics_fill_circle(ctx, GPoint(center_x + radius, lobe_y), radius);
+  // Below the two lobes, narrow to a point one row at a time
+  int16_t point_h = icon.size.h - radius;
+  graphics_context_set_stroke_width(ctx, 1);
+  for (int16_t y = 0; y < point_h; y++) {
+    int16_t half_w = 2 * radius * (point_h - y) / point_h;
+    graphics_draw_line(ctx, GPoint(center_x - half_w, lobe_y + y), GPoint(center_x + half_w, lobe_y + y));
+  }
+
+  GRect rate_box = offset_rect(HEART_RATE_LAYOUT, origin);
+  if (s_heart_rate > 0) {
+    char rate[12];
+    snprintf(rate, sizeof(rate), "%d", s_heart_rate);
+    draw_centered_text(ctx, rate, FONT_HEART_RATE, rate_box);
+  } else {
+    // The large number font has no dash
+    draw_centered_text(ctx, "--", FONT_KEY_GOTHIC_28_BOLD, rate_box);
+  }
+  draw_header(ctx, "BPM", quadrant, offset_rect(HEART_LABEL_LAYOUT, origin));
 }
 
 // Background layer update procedure
@@ -317,6 +513,26 @@ static void background_layer_update_proc(Layer *layer, GContext *ctx) {
   
   // Horizontal line through the center
   graphics_draw_line(ctx, GPoint(0, mid_y), GPoint(s_bounds.size.w, mid_y));
+
+  // Modules without layers of their own
+  for (int q = 0; q < 4; q++) {
+    ModuleType module = s_quadrant_modules[q];
+    if (module < MODULE_CALENDAR) continue;
+
+    GColor color = get_text_color_for_quadrant(q);
+    graphics_context_set_text_color(ctx, color);
+    graphics_context_set_stroke_color(ctx, color);
+    graphics_context_set_fill_color(ctx, color);
+
+    GPoint origin = get_content_rect(q).origin;
+    if (module == MODULE_CALENDAR) {
+      draw_calendar_module(ctx, q, origin);
+    } else if (module == MODULE_PHONE) {
+      draw_phone_module(ctx, q, origin);
+    } else {
+      draw_heart_module(ctx, q, origin);
+    }
+  }
 }
   
 // Divider layer for the STATS module
@@ -513,6 +729,9 @@ static void reposition_layers() {
   
   // Update text colors based on background colors
   update_text_colors();
+
+  // The background layer draws the modules that have no layers of their own
+  layer_mark_dirty(s_background_layer);
 }
 
 // Update time
@@ -605,8 +824,30 @@ static void update_steps() {
   text_layer_set_text(s_steps_count_layer, s_steps_buffer);
 }
 
+// Read the latest heart rate; it stays 0 on watches without a sensor
+static void update_heart_rate() {
+#if defined(PBL_HEALTH)
+  int rate = (int)health_service_peek_current_value(HealthMetricHeartRateBPM);
+  if (rate > 0) {
+    s_heart_rate_time = time(NULL);
+  } else if (time(NULL) - s_heart_rate_time < 30 * SECONDS_PER_MINUTE) {
+    // The sensor only runs now and then, so keep the last reading for a while
+    return;
+  }
+  if (rate != s_heart_rate) {
+    s_heart_rate = rate;
+    layer_mark_dirty(s_background_layer);
+  }
+#endif
+}
+
 // Health event handler
 static void health_handler(HealthEventType event, void *context) {
+#if defined(PBL_HEALTH)
+  if (event == HealthEventSignificantUpdate || event == HealthEventHeartRateUpdate) {
+    update_heart_rate();
+  }
+#endif
   // Update step count when health data changes
   if (event == HealthEventSignificantUpdate || event == HealthEventMovementUpdate) {
     update_steps();
@@ -622,76 +863,33 @@ static void update_weather() {
   text_layer_set_text(s_weather_condition_layer, "--");
 }
 
-// Convert multi-word weather conditions to single words for display
-static const char* get_single_word_condition(const char* condition) {
-  if (!condition) return "Unknown";
-  
-  // Convert to lowercase for easier matching
-  char lower_condition[32];
-  int i = 0;
-  for (; condition[i] && i < 31; i++) {
-    lower_condition[i] = tolower((unsigned char)condition[i]);
+// Ask the phone for the data the chosen modules show. The phone only reads what
+// is asked for, so calendar access is never requested without that module.
+static void request_phone_data() {
+  int data = (is_module_used(MODULE_WEATHER) ? DATA_WEATHER : 0) |
+             (is_module_used(MODULE_CALENDAR) ? DATA_CALENDAR : 0) |
+             (is_module_used(MODULE_PHONE) ? DATA_PHONE : 0);
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) == APP_MSG_OK) {
+    dict_write_uint8(iter, MESSAGE_KEY_RequestData, data);
+    app_message_outbox_send();
   }
-  lower_condition[i] = '\0';
-  
-  // Get current hour to check if it's after 5 PM
-  time_t temp = time(NULL);
-  struct tm *tick_time = localtime(&temp);
-  int hour = tick_time->tm_hour;
-  
-  // Special handling for "partly" conditions - use the word after "partly"
-  if (strstr(lower_condition, "partly")) {
-    // Find the position after "partly"
-    char* partly_pos = strstr(lower_condition, "partly");
-    char* after_partly = partly_pos + 6; // "partly" is 6 characters
-    
-    // Skip whitespace
-    while (*after_partly == ' ' && *after_partly != '\0') {
-      after_partly++;
-    }
-    
-    // Extract the next word
-    if (*after_partly != '\0') {
-      // Check what the second word is
-      if (strstr(after_partly, "sunny") || strstr(after_partly, "clear")) {
-        return (hour >= 17) ? "Clear" : "Sunny";
-      }
-      if (strstr(after_partly, "cloudy") || strstr(after_partly, "overcast")) return "Cloudy";
-      if (strstr(after_partly, "rain") || strstr(after_partly, "drizzle") || strstr(after_partly, "shower")) return "Rain";
-      if (strstr(after_partly, "snow") || strstr(after_partly, "sleet") || strstr(after_partly, "blizzard") || strstr(after_partly, "ice")) return "Snow";
-      if (strstr(after_partly, "thunder") || strstr(after_partly, "storm")) return "Storm";
-      if (strstr(after_partly, "mist")) return "Mist";
-      if (strstr(after_partly, "fog")) return "Fog";
-    }
-    // If we can't parse the second word, fall back to "Cloudy" as default for partly conditions
-    return "Cloudy";
-  }
-  
-  // Check for other weather patterns and return single words
-  if (strstr(lower_condition, "sunny") || strstr(lower_condition, "clear")) {
-    return (hour >= 17) ? "Clear" : "Sunny";
-  }
-  if (strstr(lower_condition, "cloudy") || strstr(lower_condition, "overcast")) return "Cloudy";
-  if (strstr(lower_condition, "mist")) return "Mist";
-  if (strstr(lower_condition, "fog")) return "Fog";
-  if (strstr(lower_condition, "rain") || strstr(lower_condition, "drizzle") || strstr(lower_condition, "shower")) return "Rain";
-  if (strstr(lower_condition, "snow") || strstr(lower_condition, "sleet") || strstr(lower_condition, "blizzard") || strstr(lower_condition, "ice")) return "Snow";
-  if (strstr(lower_condition, "thunder") || strstr(lower_condition, "storm")) return "Storm";
-  
-  // Default fallback
-  return "Unknown";
 }
 
 // Tick handler
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   update_time();
   
-  // Update weather every 30 minutes
-  if (tick_time->tm_min % 30 == 0) {
-    DictionaryIterator *iter;
-    app_message_outbox_begin(&iter);
-    dict_write_uint8(iter, MESSAGE_KEY_Temperature, 1);
-    app_message_outbox_send();
+  update_heart_rate();
+
+  // Refresh phone data every 30 minutes, and move on to the next calendar event
+  // once the current one is 5 minutes in
+  bool event_started = is_module_used(MODULE_CALENDAR) && s_event_start != 0 && !s_event_all_day &&
+                       time(NULL) >= s_event_start + 5 * SECONDS_PER_MINUTE;
+  if (tick_time->tm_min % 30 == 0 || (event_started && tick_time->tm_min % 5 == 0)) {
+    request_phone_data();
+    // Also redraws the event's day after midnight and an outdated phone battery
+    layer_mark_dirty(s_background_layer);
   }
 }
 
@@ -762,7 +960,7 @@ static void update_temperature_display() {
 // ("1"), while our own phone code sends them as integers.
 static ModuleType module_from_tuple(const Tuple *tuple) {
   int value = tuple->type == TUPLE_CSTRING ? atoi(tuple->value->cstring) : (int)tuple->value->int32;
-  return (value >= MODULE_EMPTY && value <= MODULE_STATS) ? (ModuleType)value : MODULE_EMPTY;
+  return (value >= MODULE_EMPTY && value <= MODULE_HEART) ? (ModuleType)value : MODULE_EMPTY;
 }
 
 // Inbox received callback
@@ -785,8 +983,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   
   if (condition_tuple) {
     APP_LOG(APP_LOG_LEVEL_DEBUG, "Condition: %s", condition_tuple->value->cstring);
-    const char* single_word = get_single_word_condition(condition_tuple->value->cstring);
-    snprintf(s_weather_condition_buffer, sizeof(s_weather_condition_buffer), "%s", single_word);
+    snprintf(s_weather_condition_buffer, sizeof(s_weather_condition_buffer), "%s", condition_tuple->value->cstring);
     text_layer_set_text(s_weather_condition_layer, s_weather_condition_buffer);
   } else {
     APP_LOG(APP_LOG_LEVEL_DEBUG, "Condition tuple not found");
@@ -807,6 +1004,25 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
     bitmap_layer_set_bitmap(s_weather_icon_layer, s_weather_icon);
   } else {
     APP_LOG(APP_LOG_LEVEL_DEBUG, "Icon tuple not found");
+  }
+  
+  // Read the next calendar event
+  Tuple *event_start_tuple = dict_find(iterator, MESSAGE_KEY_EventStart);
+  Tuple *event_all_day_tuple = dict_find(iterator, MESSAGE_KEY_EventAllDay);
+  Tuple *event_title_tuple = dict_find(iterator, MESSAGE_KEY_EventTitle);
+  if (event_start_tuple && event_all_day_tuple && event_title_tuple) {
+    s_event_start = (time_t)event_start_tuple->value->int32;
+    s_event_all_day = event_all_day_tuple->value->int32 == 1;
+    snprintf(s_event_title, sizeof(s_event_title), "%s", event_title_tuple->value->cstring);
+    layer_mark_dirty(s_background_layer);
+  }
+  
+  // Read the phone's battery level
+  Tuple *phone_battery_tuple = dict_find(iterator, MESSAGE_KEY_PhoneBattery);
+  if (phone_battery_tuple) {
+    s_phone_battery = (int)phone_battery_tuple->value->int32;
+    s_phone_battery_time = time(NULL);
+    layer_mark_dirty(s_background_layer);
   }
   
   // Read settings
@@ -905,6 +1121,11 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   // Reposition layers if layout changed
   if (layout_changed) {
     reposition_layers();
+  }
+  
+  // Tell the phone what to send once it is ready, or when the modules change
+  if (layout_changed || dict_find(iterator, MESSAGE_KEY_PhoneReady)) {
+    request_phone_data();
   }
   
   // Read quadrant background settings
@@ -1076,14 +1297,24 @@ static void inbox_dropped_callback(AppMessageResult reason, void *context) {
   APP_LOG(APP_LOG_LEVEL_ERROR, "Message dropped! Reason: %d", (int)reason);
 }
 
+static void retry_request(void *context) {
+  request_phone_data();
+}
+
 // Outbox failed callback
 static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResult reason, void *context) {
   APP_LOG(APP_LOG_LEVEL_ERROR, "Outbox send failed! Reason: %d", (int)reason);
+  // Try again shortly rather than waiting for the next refresh
+  if (s_request_retries > 0) {
+    s_request_retries--;
+    app_timer_register(3000, retry_request, NULL);
+  }
 }
 
 // Outbox sent callback
 static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
   APP_LOG(APP_LOG_LEVEL_DEBUG, "Outbox send success!");
+  s_request_retries = REQUEST_RETRIES;
 }
 
 // Main window load
@@ -1195,6 +1426,7 @@ static void main_window_load(Window *window) {
   update_battery();
   update_weather();
   update_steps();
+  update_heart_rate();
   
   // Apply initial layout
   reposition_layers();
